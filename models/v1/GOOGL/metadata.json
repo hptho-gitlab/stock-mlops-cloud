@@ -1,0 +1,42 @@
+{
+  "ticker": "GOOGL",
+  "model_version": "v1",
+  "lookback_window": 30,
+  "target_type": "next_day_return",
+  "feature_columns": [
+    "return_1d",
+    "return_5d",
+    "volume_change",
+    "rsi_14",
+    "macd",
+    "macd_signal",
+    "close_to_sma20",
+    "close_to_ema12",
+    "close_to_ema26",
+    "bb_width",
+    "bb_position",
+    "intraday_range",
+    "intraday_return",
+    "return_lag_1",
+    "return_lag_2",
+    "return_lag_3"
+  ],
+  "train_date_range": [
+    "2022-03-18",
+    "2025-06-30"
+  ],
+  "val_date_range": [
+    "2025-07-01",
+    "2026-03-23"
+  ],
+  "test_date_range": [
+    "2026-03-24",
+    "2026-12-11"
+  ],
+  "sample_counts": {
+    "train": 823,
+    "val": 183,
+    "test": 183
+  },
+  "trained_at": "2026-12-14T19:29:54.455579+00:00"
+}
