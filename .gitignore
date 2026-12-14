@@ -1,0 +1,32 @@
+# Secrets & keys
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Local data, logs & heavy model binaries
+postgres_data/
+airflow/logs/
+data/raw/
+data/processed/
+logs/
+models/**/*.onnx
+models/**/*.joblib
+models/**/*.pt
+models/**/*.pth
+!models/.gitkeep
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

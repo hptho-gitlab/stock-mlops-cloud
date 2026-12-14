@@ -1,0 +1,13 @@
+# Lightweight production dependencies for EC2 (2 GB RAM discipline)
+# Do NOT add torch or tensorflow here.
+yfinance>=0.2.50
+pandas>=2.2.0
+numpy>=1.26.0
+sqlalchemy>=2.0.0
+psycopg2-binary>=2.9.9
+python-dotenv>=1.0.1
+scikit-learn>=1.5.0
+joblib>=1.4.0
+onnxruntime>=1.18.0
+psutil>=6.0.0
+requests>=2.32.0

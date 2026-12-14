@@ -1,0 +1,29 @@
+"""Shared database and configuration utilities."""
+
+import os
+from dotenv import load_dotenv
+from sqlalchemy import create_engine
+from sqlalchemy.engine import Engine
+
+load_dotenv()
+
+TICKERS: list[str] = ["AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA"]
+
+
+def get_database_url(read_only: bool = False) -> str:
+    """Build the PostgreSQL SQLAlchemy connection URL from environment variables."""
+    host = os.getenv("POSTGRES_HOST", "localhost")
+    port = os.getenv("POSTGRES_PORT", "5432")
+    db = os.getenv("POSTGRES_DB", "stock_mlops")
+    if read_only:
+        user = os.getenv("STREAMLIT_DB_USER", "streamlit_ro")
+        password = os.getenv("STREAMLIT_DB_PASSWORD", "streamlit_ro_pass")
+    else:
+        user = os.getenv("POSTGRES_USER", "postgres")
+        password = os.getenv("POSTGRES_PASSWORD", "postgres_local_pass")
+    return f"postgresql+psycopg2://{user}:{password}@{host}:{port}/{db}"
+
+
+def get_engine(read_only: bool = False) -> Engine:
+    """Create a SQLAlchemy Engine for PostgreSQL."""
+    return create_engine(get_database_url(read_only=read_only), pool_pre_ping=True)
