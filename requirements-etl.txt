@@ -1,5 +1,6 @@
 # Lightweight production dependencies for EC2 (2 GB RAM discipline)
-# Do NOT add torch or tensorflow here.
+# Used by: ETL (src/etl), feature engineering (src/features), batch inference (src/inference), AIOps (src/aiops)
+# Do NOT add torch or tensorflow here - the LSTM is served via ONNX + onnxruntime.
 yfinance>=0.2.50
 pandas>=2.2.0
 numpy>=1.26.0
@@ -9,5 +10,8 @@ python-dotenv>=1.0.1
 scikit-learn>=1.5.0
 joblib>=1.4.0
 onnxruntime>=1.18.0
+# Required at inference time to unpickle xgboost_model.joblib (XGBRegressor).
+# On Linux images, 'xgboost-cpu' provides the same 'xgboost' module without the NCCL/GPU wheel.
+xgboost>=2.1.0
 psutil>=6.0.0
 requests>=2.32.0

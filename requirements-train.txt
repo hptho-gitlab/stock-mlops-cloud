@@ -1,8 +1,9 @@
 # Local GPU workstation training dependencies (RTX 3050)
+# Inherits the production stack (incl. xgboost, onnxruntime) from requirements-etl.txt.
 -r requirements-etl.txt
-xgboost>=2.1.0
 torch>=2.4.0
 onnx>=1.16.0
 matplotlib>=3.9.0
 seaborn>=0.13.0
 jupyter>=1.1.0
+pytest>=8.0.0

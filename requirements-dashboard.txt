@@ -1,0 +1,9 @@
+# Streamlit + Plotly dashboard container (read-only DB access, no ML runtimes)
+# Do NOT add torch, tensorflow, xgboost, onnxruntime or scikit-learn here.
+streamlit>=1.40.0
+plotly>=5.24.0
+pandas>=2.2.0
+numpy>=1.26.0
+sqlalchemy>=2.0.0
+psycopg2-binary>=2.9.9
+python-dotenv>=1.0.1

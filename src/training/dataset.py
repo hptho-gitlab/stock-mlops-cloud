@@ -1,4 +1,9 @@
-"""Leakage-free time-series dataset preparation for XGBoost and LSTM training."""
+"""Leakage-free time-series dataset preparation for XGBoost and LSTM training.
+
+Feature construction is delegated to the torch-free shared module
+``src.features.model_features`` so offline training and production batch
+inference (``src.inference.predict``) build byte-identical feature vectors.
+"""
 
 from dataclasses import dataclass
 
@@ -8,25 +13,21 @@ from sklearn.preprocessing import StandardScaler
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
-LOOKBACK_WINDOW = 30
+from src.features.model_features import (
+    FEATURE_COLUMNS,
+    LOOKBACK_WINDOW,
+    build_sequence_windows,
+    build_stationary_features,
+    coerce_merged_numeric,
+)
 
-FEATURE_COLUMNS: list[str] = [
-    "return_1d",
-    "return_5d",
-    "volume_change",
-    "rsi_14",
-    "macd",
-    "macd_signal",
-    "close_to_sma20",
-    "close_to_ema12",
-    "close_to_ema26",
-    "bb_width",
-    "bb_position",
-    "intraday_range",
-    "intraday_return",
-    "return_lag_1",
-    "return_lag_2",
-    "return_lag_3",
+__all__ = [
+    "FEATURE_COLUMNS",
+    "LOOKBACK_WINDOW",
+    "TickerDataset",
+    "build_stationary_features",
+    "fetch_merged_ticker_data",
+    "prepare_ticker_dataset",
 ]
 
 
@@ -114,64 +115,7 @@ def fetch_merged_ticker_data(engine: Engine, ticker: str) -> pd.DataFrame:
     if df.empty:
         raise ValueError(f"No merged OHLCV + indicator rows found for ticker {ticker}.")
 
-    numeric_cols = [
-        "open",
-        "high",
-        "low",
-        "close",
-        "adj_close",
-        "volume",
-        "sma_20",
-        "ema_12",
-        "ema_26",
-        "rsi_14",
-        "macd",
-        "macd_signal",
-        "bb_upper",
-        "bb_lower",
-        "return_1d",
-        "return_5d",
-        "volume_change",
-    ]
-    for col in numeric_cols:
-        df[col] = pd.to_numeric(df[col], errors="coerce").astype(np.float64)
-
-    df = df.sort_values("trade_date").reset_index(drop=True)
-    return df
-
-
-def build_stationary_features(df: pd.DataFrame) -> pd.DataFrame:
-    """Compute stationary/normalized features from ascending OHLCV + indicator data.
-
-    Shared between Stage 2 offline training and Stage 3 batch inference so both
-    pipelines generate identical feature columns in the exact same order.
-    """
-    out = df.sort_values("trade_date").reset_index(drop=True).copy()
-
-    close = out["close"].astype(np.float64)
-    open_ = out["open"].astype(np.float64)
-    high = out["high"].astype(np.float64)
-    low = out["low"].astype(np.float64)
-    sma_20 = out["sma_20"].astype(np.float64)
-    ema_12 = out["ema_12"].astype(np.float64)
-    ema_26 = out["ema_26"].astype(np.float64)
-    bb_upper = out["bb_upper"].astype(np.float64)
-    bb_lower = out["bb_lower"].astype(np.float64)
-    return_1d = out["return_1d"].astype(np.float64)
-
-    out["close_to_sma20"] = (close - sma_20) / (sma_20 + 1e-8)
-    out["close_to_ema12"] = (close - ema_12) / (ema_12 + 1e-8)
-    out["close_to_ema26"] = (close - ema_26) / (ema_26 + 1e-8)
-    out["bb_width"] = (bb_upper - bb_lower) / (sma_20 + 1e-8)
-    out["bb_position"] = (close - bb_lower) / (bb_upper - bb_lower + 1e-8)
-    out["intraday_range"] = (high - low) / (close + 1e-8)
-    out["intraday_return"] = (close - open_) / (open_ + 1e-8)
-    out["return_lag_1"] = return_1d.shift(1)
-    out["return_lag_2"] = return_1d.shift(2)
-    out["return_lag_3"] = return_1d.shift(3)
-
-    out[FEATURE_COLUMNS] = out[FEATURE_COLUMNS].replace([np.inf, -np.inf], np.nan)
-    return out
+    return coerce_merged_numeric(df)
 
 
 def _build_aligned_split(
@@ -186,10 +130,7 @@ def _build_aligned_split(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Construct aligned tabular rows and lookback_window sequences for [start_idx, end_idx)."""
     X_tab = X_scaled[start_idx:end_idx].astype(np.float32)
-    X_seq = np.stack(
-        [X_scaled[t - lookback_window + 1 : t + 1] for t in range(start_idx, end_idx)],
-        axis=0,
-    ).astype(np.float32)
+    X_seq = build_sequence_windows(X_scaled, range(start_idx, end_idx), lookback_window)
     return (
         X_tab,
         X_seq,
