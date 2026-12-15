@@ -90,7 +90,11 @@ CREATE TABLE IF NOT EXISTS aiops_telemetry (
     db_long_queries       INT NOT NULL,
     db_locks              INT NOT NULL,
     anomaly_score         NUMERIC NOT NULL,
-    is_anomaly            BOOLEAN NOT NULL
+    is_anomaly            BOOLEAN NOT NULL,
+    db_cache_hit_ratio    NUMERIC,
+    db_size_mb            NUMERIC,
+    diagnostic_summary    TEXT,
+    alert_sent            BOOLEAN NOT NULL DEFAULT FALSE
 );
 
 CREATE INDEX IF NOT EXISTS idx_aiops_telemetry_recorded_at

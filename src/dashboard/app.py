@@ -187,13 +187,14 @@ def load_model_metrics(version: str) -> pd.DataFrame:
     return _to_float(df, ["rmse", "mae", "mape", "directional_accuracy"])
 
 
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=60, show_spinner=False)
 def load_aiops_telemetry(limit: int = 2000) -> pd.DataFrame:
     df = _query(
         """
         SELECT recorded_at, cpu_percent, ram_percent, disk_percent,
                db_active_connections, db_long_queries, db_locks,
-               anomaly_score, is_anomaly
+               db_cache_hit_ratio, db_size_mb,
+               anomaly_score, is_anomaly, alert_sent, diagnostic_summary
         FROM aiops_telemetry
         ORDER BY recorded_at DESC
         LIMIT :limit
@@ -201,7 +202,8 @@ def load_aiops_telemetry(limit: int = 2000) -> pd.DataFrame:
         {"limit": limit},
     )
     df["recorded_at"] = pd.to_datetime(df["recorded_at"])
-    return _to_float(df, ["cpu_percent", "ram_percent", "disk_percent", "anomaly_score"])
+    return _to_float(df, ["cpu_percent", "ram_percent", "disk_percent", "anomaly_score",
+                          "db_cache_hit_ratio", "db_size_mb"])
 
 
 # --------------------------------------------------------------------------- #
@@ -631,6 +633,18 @@ with tab4:
         a5.metric("Anomalies", n_anom, f"of {len(telemetry)} samples",
                   delta_color="inverse" if n_anom else "off")
 
+        b1, b2, b3 = st.columns(3)
+        b1.metric("Latest status", "ANOMALY" if last["is_anomaly"] else "Healthy",
+                  f"score {last['anomaly_score']:.3f} · "
+                  f"{last['recorded_at']:%Y-%m-%d %H:%M:%S}", delta_color="off")
+        b2.metric("DB cache hit",
+                  "n/a" if pd.isna(last["db_cache_hit_ratio"])
+                  else f"{last['db_cache_hit_ratio']:.2f}%",
+                  "n/a" if pd.isna(last["db_size_mb"]) else f"DB size {last['db_size_mb']:.1f} MB",
+                  delta_color="off")
+        b3.metric("Telegram alerts sent", int(telemetry["alert_sent"].sum()),
+                  f"{n_anom} anomalous record(s)", delta_color="off")
+
         tfig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08,
                              row_heights=[0.6, 0.4],
                              subplot_titles=("Host Utilization (%)", "Isolation Forest Score"))
@@ -645,6 +659,11 @@ with tab4:
                        row=2, col=1)
         anomalies = telemetry[telemetry["is_anomaly"]]
         if not anomalies.empty:
+            tfig.add_trace(go.Scatter(x=anomalies["recorded_at"], y=anomalies["cpu_percent"],
+                                      name="Anomaly (CPU)", mode="markers",
+                                      marker=dict(color=DOWN, size=9, symbol="x"),
+                                      showlegend=False),
+                           row=1, col=1)
             tfig.add_trace(go.Scatter(x=anomalies["recorded_at"], y=anomalies["anomaly_score"],
                                       name="Anomaly", mode="markers",
                                       marker=dict(color=DOWN, size=9, symbol="x")),
@@ -652,8 +671,13 @@ with tab4:
         style_figure(tfig, height=560)
         st.plotly_chart(tfig, width="stretch")
 
-        st.markdown("#### Anomaly History")
-        st.dataframe(
-            telemetry.sort_values("recorded_at", ascending=False).head(200),
-            width="stretch", hide_index=True,
+        st.markdown("#### Recent Telemetry & Alert Log")
+        log_df = telemetry.sort_values("recorded_at", ascending=False).head(200).rename(
+            columns={"recorded_at": "Time", "cpu_percent": "CPU %", "ram_percent": "RAM %",
+                     "disk_percent": "Disk %", "db_active_connections": "DB conns",
+                     "db_long_queries": "Long queries", "db_locks": "Locks",
+                     "db_cache_hit_ratio": "Cache hit %", "db_size_mb": "DB MB",
+                     "anomaly_score": "Score", "is_anomaly": "Anomaly",
+                     "alert_sent": "Alert sent", "diagnostic_summary": "Diagnosis"}
         )
+        st.dataframe(log_df, width="stretch", hide_index=True)
