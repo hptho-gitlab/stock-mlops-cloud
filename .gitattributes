@@ -1,0 +1,3 @@
+# Ensure shell scripts always keep LF line endings on Windows checkouts so
+# EC2 Ubuntu instances never hit /usr/bin/env 'bash\r' failures.
+*.sh text eol=lf

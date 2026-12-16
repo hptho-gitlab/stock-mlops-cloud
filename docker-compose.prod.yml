@@ -1,0 +1,152 @@
+# Tier 2 Production Stack for AWS Ubuntu EC2 (t3.small / Free Tier + 2 GB Swap)
+# Connects to an external AWS RDS PostgreSQL instance in a Private Subnet (no local
+# Postgres container, no NAT Gateway). Only port 80 is published via Nginx; Streamlit's
+# 8501 stays on the internal bridge network and Airflow UI binds strictly to 127.0.0.1.
+
+services:
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile.dashboard
+    image: stock-mlops-dashboard:prod
+    container_name: stock_mlops_dashboard_prod
+    restart: unless-stopped
+    environment:
+      # External AWS RDS PostgreSQL endpoint (read-only least-privilege role ONLY)
+      DB_HOST: ${DB_HOST:-}
+      DB_PORT: ${DB_PORT:-5432}
+      DB_NAME: ${DB_NAME:-stock_mlops}
+      POSTGRES_HOST: ${DB_HOST:-localhost}
+      POSTGRES_PORT: ${DB_PORT:-5432}
+      POSTGRES_DB: ${DB_NAME:-stock_mlops}
+      STREAMLIT_DB_USER: ${STREAMLIT_DB_USER:-streamlit_ro}
+      STREAMLIT_DB_PASSWORD: ${STREAMLIT_DB_PASSWORD:-streamlit_ro_pass}
+    expose:
+      - "8501"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=4).status == 200 else 1)"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    mem_limit: 512m
+    networks:
+      - stock_mlops_prod_net
+
+  nginx:
+    image: nginx:alpine
+    container_name: stock_mlops_nginx_prod
+    restart: unless-stopped
+    depends_on:
+      dashboard:
+        condition: service_healthy
+    ports:
+      # Public HTTP reverse proxy -> internal dashboard:8501 (EC2 SG allows 80/443)
+      - "80:80"
+    volumes:
+      - ./nginx/prod.conf:/etc/nginx/conf.d/default.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/healthz || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    mem_limit: 64m
+    networks:
+      - stock_mlops_prod_net
+
+  airflow:
+    build:
+      context: .
+      dockerfile: Dockerfile.airflow
+    image: stock-mlops-airflow:prod
+    container_name: stock_mlops_airflow_prod
+    restart: unless-stopped
+    environment:
+      # Lightweight Airflow tuning for 2 GB RAM EC2 (SequentialExecutor or LocalExecutor)
+      AIRFLOW__CORE__EXECUTOR: ${AIRFLOW_EXECUTOR:-SequentialExecutor}
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: ${AIRFLOW_SQL_ALCHEMY_CONN:-sqlite:////opt/airflow/data/airflow.db}
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__CORE__LOAD_DEFAULT_CONNECTIONS: "False"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "False"
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
+      AIRFLOW__CORE__PARALLELISM: "2"
+      AIRFLOW__CORE__MAX_ACTIVE_TASKS_PER_DAG: "1"
+      AIRFLOW__CORE__MAX_ACTIVE_RUNS_PER_DAG: "1"
+      AIRFLOW__WEBSERVER__WORKERS: "1"
+      AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "False"
+      AIRFLOW__SCHEDULER__PARSING_PROCESSES: "1"
+      AIRFLOW__SCHEDULER__MIN_FILE_PROCESS_INTERVAL: "60"
+      PYTHONPATH: /opt/airflow/project
+      STOCK_MLOPS_PROJECT_DIR: /opt/airflow/project
+
+      # External AWS RDS PostgreSQL endpoint (read-write role for ETL, Inference & AIOps)
+      DB_HOST: ${DB_HOST:-}
+      DB_PORT: ${DB_PORT:-5432}
+      DB_NAME: ${DB_NAME:-stock_mlops}
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-}
+      POSTGRES_HOST: ${DB_HOST:-localhost}
+      POSTGRES_PORT: ${DB_PORT:-5432}
+      POSTGRES_DB: ${DB_NAME:-stock_mlops}
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-}
+
+      # AWS S3 Model Registry & Backups (leave keys empty on EC2 to use IAM Instance Role)
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_REGION: ${AWS_REGION:-ap-southeast-1}
+      S3_BUCKET_NAME: ${S3_BUCKET_NAME:-}
+      MODEL_VERSION: ${MODEL_VERSION:-v1}
+
+      # AIOps Telegram Webhook Alerting
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+
+      # Airflow UI Admin Account
+      AIRFLOW_ADMIN_USER: ${AIRFLOW_ADMIN_USER:-admin}
+      AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:-change_me_in_production}
+      AIRFLOW_ADMIN_EMAIL: ${AIRFLOW_ADMIN_EMAIL:-admin@stock-mlops.local}
+    ports:
+      # Bound to loopback only; access safely via SSH tunnel: ssh -L 8080:127.0.0.1:8080 ubuntu@<EC2_IP>
+      - "127.0.0.1:${AIRFLOW_HOST_PORT:-8080}:8080"
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags:ro
+      - ./src:/opt/airflow/project/src:ro
+      - ./models:/opt/airflow/project/models
+      - airflow_data:/opt/airflow/data
+      - airflow_logs:/opt/airflow/logs
+    command:
+      - bash
+      - -c
+      - |
+        set -e
+        airflow db migrate
+        airflow users create \
+          --username "$${AIRFLOW_ADMIN_USER:-admin}" \
+          --password "$${AIRFLOW_ADMIN_PASSWORD:-change_me_in_production}" \
+          --firstname Stock \
+          --lastname Admin \
+          --role Admin \
+          --email "$${AIRFLOW_ADMIN_EMAIL:-admin@stock-mlops.local}" || true
+        python -m src.cloud.s3_sync --download || true
+        airflow scheduler &
+        exec airflow webserver --port 8080
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    mem_limit: 1280m
+    networks:
+      - stock_mlops_prod_net
+
+volumes:
+  airflow_data:
+  airflow_logs:
+
+networks:
+  stock_mlops_prod_net:
+    name: stock_mlops_prod_net
+    driver: bridge

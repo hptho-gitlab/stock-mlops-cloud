@@ -201,20 +201,30 @@ def upsert_ohlcv(df: pd.DataFrame, chunk_size: int = 1000) -> int:
     return total
 
 
-def run_pipeline(mode: str, target_date: date | None = None) -> int:
-    """Execute the full Extract -> Transform -> Load pipeline."""
+def run_pipeline(
+    mode: str = "daily",
+    target_date: date | None = None,
+    skip_features: bool = False,
+) -> int:
+    """Execute Extract -> Transform -> Load (plus daily 100-day indicator refresh)."""
     raw_df = extract_ohlcv(TICKERS, mode=mode, target_date=target_date)
     clean_df = transform_ohlcv(raw_df, mode=mode, target_date=target_date)
-    return upsert_ohlcv(clean_df)
+    upserted = upsert_ohlcv(clean_df)
+    if upserted > 0 and mode == "daily" and not skip_features:
+        from src.features.engineer import run_feature_engineering
+
+        ind_rows = run_feature_engineering(mode="daily", target_date=target_date)
+        logger.info("Refreshed %d daily indicator rows in stock_indicators.", ind_rows)
+    return upserted
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Stock OHLCV ETL Pipeline")
     parser.add_argument(
         "--mode",
         choices=["backfill", "daily"],
-        required=True,
-        help="Execution mode: 5-year historical backfill or daily batch.",
+        default="daily",
+        help="Execution mode: 5-year historical backfill or daily batch (default: daily).",
     )
     parser.add_argument(
         "--target-date",
@@ -222,12 +232,21 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Optional target trading date (YYYY-MM-DD) for --mode daily.",
     )
-    return parser.parse_args()
+    parser.add_argument(
+        "--skip-features",
+        action="store_true",
+        help="Skip refreshing stock_indicators after a daily OHLCV load.",
+    )
+    return parser.parse_args(argv)
 
 
-def main() -> None:
-    args = parse_args()
-    run_pipeline(mode=args.mode, target_date=args.target_date)
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    run_pipeline(
+        mode=args.mode,
+        target_date=args.target_date,
+        skip_features=args.skip_features,
+    )
 
 
 if __name__ == "__main__":

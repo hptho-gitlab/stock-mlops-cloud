@@ -81,9 +81,10 @@ st.markdown(
 # Data access (read-only role)
 # --------------------------------------------------------------------------- #
 def _read_only_url() -> str:
-    host = os.getenv("POSTGRES_HOST", "localhost")
-    port = os.getenv("POSTGRES_PORT", "5432")
-    db = os.getenv("POSTGRES_DB", "stock_mlops")
+    rds_host = (os.getenv("DB_HOST") or "").strip()
+    host = rds_host or os.getenv("POSTGRES_HOST", "localhost")
+    port = (os.getenv("DB_PORT") if rds_host else None) or os.getenv("POSTGRES_PORT", "5432")
+    db = (os.getenv("DB_NAME") if rds_host else None) or os.getenv("POSTGRES_DB", "stock_mlops")
     user = os.getenv("STREAMLIT_DB_USER", "streamlit_ro")
     password = os.getenv("STREAMLIT_DB_PASSWORD", "streamlit_ro_pass")
     return f"postgresql+psycopg2://{user}:{password}@{host}:{port}/{db}"

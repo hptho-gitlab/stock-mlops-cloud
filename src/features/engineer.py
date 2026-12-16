@@ -202,13 +202,13 @@ def run_feature_engineering(mode: str, target_date: date | None = None) -> int:
     return upsert_indicators(engine, all_indicators)
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Stock Technical Indicator Feature Engineering")
     parser.add_argument(
         "--mode",
         choices=["backfill", "daily"],
-        required=True,
-        help="Execution mode: full history backfill or daily target_date with 100-day lookback.",
+        default="daily",
+        help="Execution mode: full history backfill or daily target_date with 100-day lookback (default: daily).",
     )
     parser.add_argument(
         "--target-date",
@@ -216,11 +216,11 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Optional target trading date (YYYY-MM-DD) for --mode daily.",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
-def main() -> None:
-    args = parse_args()
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
     run_feature_engineering(mode=args.mode, target_date=args.target_date)
 
 

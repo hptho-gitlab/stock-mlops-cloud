@@ -1,0 +1,25 @@
+# Lightweight Apache Airflow image for AWS EC2 (2 GB RAM discipline)
+# Pre-installs requirements-etl.txt (onnxruntime, xgboost, scikit-learn, boto3, yfinance)
+# at build time — NEVER torch or tensorflow — so restarts never run pip in RAM.
+FROM apache/airflow:2.10.4-python3.11
+
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-client \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /opt/airflow/project /opt/airflow/data \
+    && chown -R airflow:0 /opt/airflow/project /opt/airflow/data
+
+USER airflow
+WORKDIR /opt/airflow/project
+
+COPY --chown=airflow:0 requirements-etl.txt ./requirements-etl.txt
+RUN pip install --no-cache-dir -r requirements-etl.txt
+
+COPY --chown=airflow:0 src/ ./src/
+COPY --chown=airflow:0 sql/ ./sql/
+
+ENV PYTHONPATH=/opt/airflow/project \
+    STOCK_MLOPS_PROJECT_DIR=/opt/airflow/project \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
