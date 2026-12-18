@@ -1,6 +1,8 @@
-# Local Tier 1 stack: PostgreSQL + Streamlit dashboard + Nginx reverse proxy
-# All services share one internal bridge network. Only Nginx is published for
-# browser traffic; Streamlit's 8501 stays internal.
+# Tier 1 Production & Local Stack (v4): PostgreSQL 15 + FastAPI + Nginx (React SPA)
+# All services communicate over the internal `stock_mlops_net` bridge network.
+# Only Nginx (:8080 -> :80) is published publicly; FastAPI (:8000) stays strictly internal
+# and PostgreSQL (:5432) is restricted to internal bridge + local loopback (127.0.0.1).
+
 services:
   postgres:
     image: postgres:15-alpine
@@ -11,9 +13,10 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres_local_pass}
     ports:
-      # Published for the host-side ETL / batch inference jobs (Tier 1 cron).
-      # Bound to loopback so the database is never reachable from the LAN.
+      # Loopback-only binding for local offline GPU training / host tooling; never 0.0.0.0.
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    expose:
+      - "5432"
     volumes:
       - ./postgres_data:/var/lib/postgresql/data
       - ./sql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
@@ -26,54 +29,74 @@ services:
     networks:
       - stock_mlops_net
 
-  dashboard:
+  fastapi:
     build:
       context: .
-      dockerfile: Dockerfile.dashboard
-    image: stock-mlops-dashboard:latest
-    container_name: stock_mlops_dashboard
+      dockerfile: Dockerfile.api
+    image: stock-mlops-fastapi:latest
+    container_name: stock_mlops_fastapi
     restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
+    env_file:
+      - .env
     environment:
       POSTGRES_HOST: postgres
-      POSTGRES_PORT: 5432
+      POSTGRES_PORT: "5432"
       POSTGRES_DB: ${POSTGRES_DB:-stock_mlops}
-      # Least-privilege read-only role ONLY (no read-write credentials here)
-      STREAMLIT_DB_USER: ${STREAMLIT_DB_USER:-streamlit_ro}
-      STREAMLIT_DB_PASSWORD: ${STREAMLIT_DB_PASSWORD:-streamlit_ro_pass}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres_local_pass}
+      WEB_DB_USER: ${WEB_DB_USER:-fastapi_web}
+      WEB_DB_PASSWORD: ${WEB_DB_PASSWORD:-fastapi_web_pass}
+      PIPELINE_DB_USER: ${PIPELINE_DB_USER:-pipeline_rw}
+      PIPELINE_DB_PASSWORD: ${PIPELINE_DB_PASSWORD:-pipeline_rw_pass}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-change_me_to_a_high_entropy_64_char_random_secret_in_production}
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+      JWT_ACCESS_TOKEN_EXPIRE_MINUTES: ${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-1440}
+      MODEL_VERSION: ${MODEL_VERSION:-v1}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+    volumes:
+      - ./models:/app/models:ro
     expose:
-      - "8501"
+      - "8000"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=4).status == 200 else 1)"]
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5).status == 200 else 1)",
+        ]
       interval: 15s
       timeout: 5s
       retries: 5
-      start_period: 30s
-    mem_limit: 512m
+      start_period: 25s
+    mem_limit: 768m
     networks:
       - stock_mlops_net
 
   nginx:
-    image: nginx:alpine
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    image: stock-mlops-web:latest
     container_name: stock_mlops_nginx
     restart: unless-stopped
     depends_on:
-      dashboard:
+      fastapi:
         condition: service_healthy
     ports:
-      # 8080 on the host avoids clashing with Windows' reserved port 80.
+      # Sole public entrypoint (:8080 on host -> :80 in Nginx container)
       - "${NGINX_HOST_PORT:-8080}:80"
-    volumes:
-      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/healthz || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 5
       start_period: 10s
-    mem_limit: 64m
+    mem_limit: 128m
     networks:
       - stock_mlops_net
 

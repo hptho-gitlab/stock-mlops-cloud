@@ -1,14 +1,21 @@
-# Keep the Docker build context small and secret-free
+# Keep the Docker build context small, reproducible, and secret-free
 .git
 .github
 .venv
 venv
+frontend/node_modules
+**/node_modules
+frontend/dist
 **/__pycache__
 **/*.pyc
 .pytest_cache
+.streamlit
 .env
 .env.*
 !.env.example
+*.log
+**/*.log
+logs
 *.pem
 *.key
 postgres_data
@@ -17,5 +24,4 @@ notebooks
 airflow
 docs
 tests
-logs
 data

@@ -1,0 +1,42 @@
+# FastAPI REST Backend + Lightweight CPU Worker Image (Tier 1 / 2 GB RAM Azure VM)
+# Strictly NO PyTorch, TensorFlow, or Streamlit installed in this container.
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /app
+
+# Minimal system libraries required by onnxruntime, xgboost (libgomp1), and HTTPS clients
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libgomp1 \
+        ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements-api.txt .
+RUN pip install --no-cache-dir -r requirements-api.txt
+
+# Copy backend source code and SQL migrations ONLY (never bake .env or ./models/ into image)
+COPY src/ ./src/
+COPY sql/ ./sql/
+
+# Prepare mountpoint for read-only ./models volume and run as unprivileged user
+RUN mkdir -p /app/models \
+    && useradd --create-home --uid 10001 appuser \
+    && chown -R appuser:appuser /app
+
+USER appuser
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
+    CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4).status == 200 else 1)"
+
+# Ensure idempotent v4 schema & least-privilege roles (fastapi_web / pipeline_rw) exist
+# before Uvicorn starts so first-boot upgrades on existing PostgreSQL volumes succeed cleanly.
+ENTRYPOINT ["/bin/sh", "-c", "if [ \"$1\" = \"uvicorn\" ]; then python -m src.db.migrate; fi; exec \"$@\"", "--"]
+
+CMD ["uvicorn", "src.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

@@ -241,12 +241,68 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> None:
+    import os
+    from sqlalchemy import text
+
     args = parse_args(argv)
-    run_pipeline(
-        mode=args.mode,
-        target_date=args.target_date,
-        skip_features=args.skip_features,
-    )
+    run_id_env = (os.getenv("PIPELINE_RUN_ID") or "").strip()
+    precreated_run_id = int(run_id_env) if run_id_env.isdigit() else None
+
+    try:
+        upserted = run_pipeline(
+            mode=args.mode,
+            target_date=args.target_date,
+            skip_features=args.skip_features,
+        )
+        if precreated_run_id is not None:
+            engine = get_engine()
+            try:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text(
+                            """
+                            UPDATE pipeline_runs
+                            SET status = 'success',
+                                finished_at = (NOW() AT TIME ZONE 'UTC'),
+                                records_affected = :records,
+                                summary_message = :summary
+                            WHERE id = :run_id
+                            """
+                        ),
+                        {
+                            "records": int(upserted),
+                            "summary": (
+                                f"ETL ({args.mode}) succeeded: upserted {upserted} OHLCV row(s)"
+                                + ("" if args.skip_features else " and refreshed daily technical indicators.")
+                            ),
+                            "run_id": precreated_run_id,
+                        },
+                    )
+            finally:
+                engine.dispose()
+    except Exception as exc:
+        if precreated_run_id is not None:
+            engine = get_engine()
+            try:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text(
+                            """
+                            UPDATE pipeline_runs
+                            SET status = 'failed',
+                                finished_at = (NOW() AT TIME ZONE 'UTC'),
+                                summary_message = :summary
+                            WHERE id = :run_id
+                            """
+                        ),
+                        {
+                            "summary": f"ETL ({args.mode}) failed: {type(exc).__name__}: {exc}"[:1000],
+                            "run_id": precreated_run_id,
+                        },
+                    )
+            finally:
+                engine.dispose()
+        raise
 
 
 if __name__ == "__main__":

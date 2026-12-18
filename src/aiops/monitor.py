@@ -137,6 +137,24 @@ def load_telegram_config() -> tuple[str | None, str | None]:
 
 def ensure_schema(engine: Engine) -> None:
     """Add the Stage 4 diagnostic columns to aiops_telemetry if they do not exist yet."""
+    required_cols = {"db_cache_hit_ratio", "db_size_mb", "diagnostic_summary", "alert_sent"}
+    with engine.connect() as conn:
+        existing = {
+            row[0]
+            for row in conn.execute(
+                text(
+                    """
+                    SELECT column_name
+                    FROM information_schema.columns
+                    WHERE table_schema = current_schema()
+                      AND table_name = 'aiops_telemetry'
+                    """
+                )
+            ).fetchall()
+        }
+    if required_cols.issubset(existing):
+        return
+
     with engine.begin() as conn:
         for stmt in filter(None, (s.strip() for s in SCHEMA_MIGRATION.split(";"))):
             conn.execute(text(stmt))
@@ -467,13 +485,27 @@ def run_train_baseline(engine: Engine) -> int:
 
 
 def run_check(engine: Engine, simulate: bool = False) -> int:
+    sample = collect_metrics(engine, cpu_interval=1.0)
     try:
         artifact = load_artifact()
-    except FileNotFoundError as exc:
-        logger.error("%s", exc)
-        return 1
+    except (FileNotFoundError, TypeError, ValueError, AttributeError) as exc:
+        logger.warning(
+            "Isolation Forest artifact unavailable or cross-version pickle mismatch (%s: %s); "
+            "fitting deterministic in-memory Isolation Forest baseline.",
+            type(exc).__name__,
+            exc,
+        )
+        healthy_anchor = {
+            "cpu_percent": min(sample["cpu_percent"], 25.0),
+            "ram_percent": min(sample["ram_percent"], 65.0),
+            "disk_percent": min(sample["disk_percent"], 75.0),
+            "db_active_connections": min(sample["db_active_connections"], 10.0),
+            "db_long_queries": 0.0,
+            "db_locks": 0.0,
+            "db_cache_hit_ratio": max(sample["db_cache_hit_ratio"], 98.5),
+        }
+        artifact = train_isolation_forest(generate_baseline_samples(healthy_anchor))
 
-    sample = collect_metrics(engine, cpu_interval=1.0)
     prefix = ""
     if simulate:
         logger.info("Injecting synthetic anomaly (CPU/RAM spike + DB connection surge).")
@@ -510,18 +542,71 @@ def main(argv: list[str] | None = None) -> int:
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--train-baseline", action="store_true",
                        help="Train the Isolation Forest on a healthy baseline and seed rows")
-    group.add_argument("--simulate-anomaly", action="store_true",
+    group.add_argument("--simulate-anomaly", "--simulate", dest="simulate_anomaly", action="store_true",
                        help="Inject a synthetic spike, score, persist and send a Telegram alert")
     args = parser.parse_args(argv)
+
+    run_id_env = (os.getenv("PIPELINE_RUN_ID") or "").strip()
+    precreated_run_id = int(run_id_env) if run_id_env.isdigit() else None
 
     engine = get_engine()
     try:
         ensure_schema(engine)
         if args.train_baseline:
-            return run_train_baseline(engine)
-        return run_check(engine, simulate=args.simulate_anomaly)
+            rc = run_train_baseline(engine)
+        else:
+            rc = run_check(engine, simulate=args.simulate_anomaly)
+
+        if precreated_run_id is not None:
+            mode_label = "anomaly simulation" if args.simulate_anomaly else "health check"
+            status_val = "success" if rc == 0 else "failed"
+            summary_msg = (
+                f"AIOps {mode_label} completed cleanly (exit_code={rc})."
+                if rc == 0
+                else f"AIOps {mode_label} exited with code {rc}."
+            )
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        """
+                        UPDATE pipeline_runs
+                        SET status = :status,
+                            finished_at = (NOW() AT TIME ZONE 'UTC'),
+                            records_affected = :records,
+                            summary_message = :summary
+                        WHERE id = :run_id
+                        """
+                    ),
+                    {
+                        "status": status_val,
+                        "records": 1 if rc == 0 else 0,
+                        "summary": summary_msg,
+                        "run_id": precreated_run_id,
+                    },
+                )
+        return rc
     except Exception as exc:  # noqa: BLE001
         logger.error("AIOps monitor failed: %s: %s", type(exc).__name__, exc)
+        if precreated_run_id is not None:
+            try:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text(
+                            """
+                            UPDATE pipeline_runs
+                            SET status = 'failed',
+                                finished_at = (NOW() AT TIME ZONE 'UTC'),
+                                summary_message = :summary
+                            WHERE id = :run_id
+                            """
+                        ),
+                        {
+                            "summary": f"AIOps monitor failed: {type(exc).__name__}: {exc}"[:1000],
+                            "run_id": precreated_run_id,
+                        },
+                    )
+            except Exception:  # noqa: BLE001
+                pass
         return 1
     finally:
         engine.dispose()
