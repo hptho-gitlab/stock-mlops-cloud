@@ -88,8 +88,11 @@ services:
       fastapi:
         condition: service_healthy
     ports:
-      # Sole public entrypoint (:8080 on host -> :80 in Nginx container)
+      - "80:80"
+      - "443:443"
       - "${NGINX_HOST_PORT:-8080}:80"
+    volumes:
+      - ./certs:/etc/nginx/certs:ro
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/healthz || exit 1"]
       interval: 15s
